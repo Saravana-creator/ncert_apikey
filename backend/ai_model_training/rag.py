@@ -1,17 +1,27 @@
 #This file is for RAG(Retrieval Augmented Generation) with Semantic Search
 
+import os
+import numpy as np
+import google.generativeai as genai
+from dotenv import load_dotenv
+
+# Load environment variables
+script_dir = os.path.dirname(os.path.abspath(__file__))
+env_path = os.path.join(script_dir, "gemini.env")
+load_dotenv(env_path)
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
 try:
-    from sentence_transformers import SentenceTransformer
-    import numpy as np
+    if not GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY not found in .env file")
     
-    print("Loading BAAI/bge-m3 embedding model...")
-    embedding_model = SentenceTransformer("BAAI/bge-m3")
-    print("✓ BAAI/bge-m3 loaded successfully")
+    genai.configure(api_key=GEMINI_API_KEY, transport='rest')
+    print("✓ Gemini Embedding service configured")
     use_embeddings = True
 except Exception as e:
-    print(f"✗ Embedding model failed: {e}")
+    print(f"✗ Gemini Embedding failed: {e}")
     use_embeddings = False
-    embedding_model = None
 
 # Dynamic vector storage with embeddings
 # Structure: {'embedding': np.array, 'text': str, 'source': str, 'page': int}
@@ -46,9 +56,25 @@ def add_to_vector_db(content_list):
                 'embedding': None
             }
             
-            if use_embeddings and embedding_model:
+            if use_embeddings:
                 try:
-                    entry['embedding'] = embedding_model.encode(chunk.strip())
+                    # Try multiple embedding models
+                    embedding_models = ["models/text-embedding-004", "models/embedding-001"]
+                    success = False
+                    for model_name in embedding_models:
+                        try:
+                            result = genai.embed_content(
+                                model=model_name,
+                                content=chunk.strip(),
+                                task_type="retrieval_document"
+                            )
+                            entry['embedding'] = np.array(result['embedding'])
+                            success = True
+                            break
+                        except Exception:
+                            continue
+                    if not success:
+                        print(f"FAILED all embedding models for chunk")
                 except Exception as e:
                     print(f"Encoding error: {e}")
             
@@ -68,10 +94,28 @@ def retrieve(query):
         
     results = []
     
-    if use_embeddings and embedding_model:
+    if use_embeddings:
         # Semantic search
         try:
-            query_embedding = embedding_model.encode(query)
+            # Try multiple embedding models
+            embedding_models = ["models/text-embedding-004", "models/embedding-001"]
+            success = False
+            for model_name in embedding_models:
+                try:
+                    result = genai.embed_content(
+                        model=model_name,
+                        content=query,
+                        task_type="retrieval_query"
+                    )
+                    query_embedding = np.array(result['embedding'])
+                    success = True
+                    break
+                except Exception:
+                    continue
+            
+            if not success:
+                print("FAILED all embedding models for query")
+                return []
             
             # Filter entries with embeddings
             valid_entries = [e for e in VECTOR_DB if e['embedding'] is not None]

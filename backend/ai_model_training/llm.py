@@ -1,28 +1,39 @@
-# Using Qwen2.5-1.5B-Instruct for state-of-the-art reasoning and reliability
-
 import re
-import torch
-from transformers import AutoTokenizer, AutoModelForCausalLM
+import os
+import google.generativeai as genai
+from dotenv import load_dotenv
 
-try:
-    # Qwen2.5 is significantly better at logic than TinyLlama
-    print("Loading Qwen2.5-1.5B-Instruct...")
-    model_name = "Qwen/Qwen2.5-1.5B-Instruct"
+# Load environment variables
+script_dir = os.path.dirname(os.path.abspath(__file__))
+env_path = os.path.join(script_dir, "gemini.env")
+load_dotenv(env_path)
+
+# Robust API Key Discovery
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
+def get_working_model():
+    if not GEMINI_API_KEY:
+        print("[ERROR] Gemini API key not found in .env")
+        return None
     
-    tokenizer = AutoTokenizer.from_pretrained(model_name)
-    model = AutoModelForCausalLM.from_pretrained(
-        model_name,
-        torch_dtype=torch.float32,
-        device_map="auto",
-        low_cpu_mem_usage=True
-    )
-    print("[OK] Qwen2.5 loaded successfully")
-    model_loaded = True
-except Exception as e:
-    print(f"[ERROR] Qwen2.5 fails: {e}. Falling back to basic logic.")
-    model_loaded = False
-    tokenizer = None
-    model = None
+    try:
+        genai.configure(api_key=GEMINI_API_KEY, transport='rest')
+        
+        # Performance discovery: find first functional model
+        for m in genai.list_models():
+            if "generateContent" in m.supported_generation_methods:
+                print(f"Using Gemini model: {m.name}")
+                return genai.GenerativeModel(m.name)
+    except Exception as e:
+        print(f"[ERROR] Model discovery failed: {e}")
+    return None
+
+model = get_working_model()
+model_loaded = model is not None
+
+if not model_loaded:
+    print("[WARNING] Could not load any valid Gemini models. Falling back to basic logic.")
+
 
 def answer(question, context_items):
     """
@@ -50,11 +61,10 @@ def answer(question, context_items):
             citations.append(source)
             seen.add(source)
 
-    if model_loaded and model and tokenizer:
+    if model_loaded and model:
         try:
             # Enhanced prompt with Step-by-Step reasoning (Chain of Thought)
-            prompt = f"""<|im_start|>system
-You are a precise NCERT Subject Matter Expert. Your goal is to provide ACCURATE answers based ONLY on the provided context.
+            full_prompt = f"""You are a precise NCERT Subject Matter Expert. Your goal is to provide ACCURATE answers based ONLY on the provided context.
 
 RULES:
 1. If the info is NOT in the context, clearly state: "The provided materials do not contain this information."
@@ -63,34 +73,19 @@ RULES:
 4. Use a TWO-STEP process: 
    - Step 1: Extract direct evidence from the sources.
    - Step 2: Formulate the final answer based on that evidence.
-<|im_end|>
-<|im_start|>user
+
 Context:
-{context_text[:2000]}
+{context_text[:5000]}
 
 Question: {question}
 
 Please answer in this format:
 - Reasoning: (Briefly explain your logic using step 1)
 - Answer: (The final classroom-ready answer)
-<|im_end|>
-<|im_start|>assistant
 """
             
-            inputs = tokenizer(prompt, return_tensors="pt")
-            
-            with torch.no_grad():
-                outputs = model.generate(
-                    **inputs,
-                    max_new_tokens=400,
-                    do_sample=False, # Use greedy for higher factual accuracy
-                    temperature=0.0   # 0.0 effectively with greedy
-                )
-            
-            response = tokenizer.decode(outputs[0][len(inputs['input_ids'][0]):], skip_special_tokens=True).strip()
-            
-            # Clean up the output if it produces extra tokens
-            answer_text = response.split("<|im_end|>")[0].strip()
+            response = model.generate_content(full_prompt)
+            answer_text = response.text.strip()
             
             return {
                 "answer": answer_text,
@@ -98,7 +93,7 @@ Please answer in this format:
             }
                 
         except Exception as e:
-            print(f"[ERROR] Generation error: {e}")
+            print(f"[ERROR] Gemini Generation error: {e}")
             return generate_structured_answer(question, context_items)
     else:
         return generate_structured_answer(question, context_items)
